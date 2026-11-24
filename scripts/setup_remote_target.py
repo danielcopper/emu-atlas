@@ -299,7 +299,7 @@ def names_host(names: list[str], host: str) -> bool:
     ``ssh`` lowercases a HostKeyAlias (ssh.c) and every host it writes into a
     known-hosts file (hostfile.c ``write_host_entry``), and matches a host
     against a line's names case-insensitively (match.c ``match_hostname``);
-    a target's name, and so its alias, may hold upper-case letters.
+    a line written by hand may hold upper-case letters.
     """
     folded = host.lower()
     return any(name.lower() == folded for name in names)

@@ -1883,7 +1883,7 @@ class TestRefilingARecord:
             trial, alias="emu-atlas-dev.handheld", own_login_file="192.0.2.20 ssh-ed25519 AAAAnew\n"
         ) == ("emu-atlas-dev.other ssh-ed25519 AAAAother\nemu-atlas-dev.handheld ssh-ed25519 AAAAnew\n")
 
-    def test_an_alias_with_upper_case_letters_names_the_lines_ssh_wrote_in_lower_case(self) -> None:
+    def test_the_target_deck_names_its_lines_in_any_case(self) -> None:
         alias = setup_remote_target.host_key_alias("Deck")
         trial = "emu-atlas-dev.deck ssh-ed25519 AAAAone\nEMU-ATLAS-DEV.Deck,192.0.2.9 ssh-rsa AAAAtwo\n"
 
