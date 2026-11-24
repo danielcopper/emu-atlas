@@ -17,16 +17,19 @@ on OpenSSH's messages, not measured against a real server:
 - a host it has no :class:`Target` for cannot be resolved, and one that is not
   ``serving`` refuses the connection;
 - the host key is checked against ``UserKnownHostsFile`` under
-  ``HostKeyAlias``: a different recorded key fails as a changed host key, an
-  unrecorded one is "shown" (logged) and appended — unless the world declines
-  it, or ``StrictHostKeyChecking`` is ``yes``, or ``BatchMode`` is ``yes``, which
-  leaves ssh no way to ask;
+  ``HostKeyAlias``, or without one under the host, ``[host]:port`` off port 22:
+  a different recorded key fails as a changed host key, an unrecorded one is
+  "shown" (logged under that name) and appended under it — unless the world
+  declines it, or ``StrictHostKeyChecking`` is ``yes``, or ``BatchMode`` is
+  ``yes``, which leaves ssh no way to ask;
 - authentication runs in OpenSSH's order: the user's agent keys (none with
   ``IdentitiesOnly=yes``), then each ``IdentityFile`` against the target's real
   ``authorized_keys`` — honouring ``from=`` against the address the target sees
   and running ``command=`` with ``SSH_ORIGINAL_COMMAND`` — then a password,
-  unless ``BatchMode=yes`` or ``PreferredAuthentications`` leaves it out; every
-  refused key counts towards the target's ``MaxAuthTries``;
+  unless ``BatchMode=yes`` or ``PreferredAuthentications`` leaves it out, asked
+  (logged) as ``user@host`` with the host its prompt names, the
+  ``HostKeyAlias`` where one is set; every refused key counts towards the
+  target's ``MaxAuthTries``;
 - a login runs its command with ``/bin/sh -c`` in the target's home, with
   ``SSH_CLIENT`` set, after whatever the target's login files print on stderr
   and on stdout;
@@ -361,10 +364,16 @@ def _changed_host_key(known_hosts: Path, line_number: int, alias: str) -> None:
     )
 
 
+def _host_port(host: str, port: str) -> str:
+    """*host* as a known-hosts file names it: bare on port 22, ``[host]:port`` on any other."""
+    return host if port == "22" else f"[{host}]:{port}"
+
+
 def _check_host_key(
     world: World, target: Target, options: dict[str, list[str]], resolved: dict[str, list[str]], host: str
 ) -> bool:
-    alias = _setting(options, resolved, "hostkeyalias", host)
+    port = _setting(options, resolved, "port", "22")
+    alias = _setting(options, resolved, "hostkeyalias", _host_port(host, port))
     strict = _setting(options, resolved, "stricthostkeychecking", "ask")
     known_hosts = Path(os.path.expanduser(_setting(options, resolved, "userknownhostsfile", "~/.ssh/known_hosts")))
     lines = known_hosts.read_text(encoding="utf-8").splitlines() if known_hosts.exists() else []
@@ -451,7 +460,8 @@ def _authenticate(
     preferred = _setting(options, config, "preferredauthentications", "publickey,password")
     password_allowed = _setting(options, config, "batchmode", "no") != "yes" and "password" in preferred
     if target.own_access == PASSWORD and password_allowed:
-        _log(world, f"password asked {host}")
+        user = _setting(options, config, "user", "builder")
+        _log(world, f"password asked {user}@{_setting(options, config, 'hostkeyalias', host)}")
         _log(world, f"login {host} own")
         return "own"
     return None

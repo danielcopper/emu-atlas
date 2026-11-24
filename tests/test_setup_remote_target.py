@@ -219,8 +219,8 @@ class TestTheSetupLogin:
         assert line == remote.dispatcher_line(_SEEN_FROM)
         assert remote.authorized_keys.stat().st_mode & 0o077 == 0
         assert log_lines(remote.world) == [
-            "host key shown emu-atlas-dev.handheld",
-            f"password asked {_ADDRESS}",
+            f"host key shown {_ADDRESS}",
+            f"password asked player@{_ADDRESS}",
             f"login {_ADDRESS} own",
         ]
 
@@ -338,7 +338,7 @@ class TestTheSetupLogin:
         code, _, err = remote.setup(capsys, "handheld", "handheld")
 
         assert code == 0, err
-        assert log_lines(remote.world)[0] == "host key shown emu-atlas-dev.handheld"
+        assert log_lines(remote.world)[0] == f"host key shown {_ADDRESS}"
         assert "first contact with handheld:" in err
 
     def test_the_users_own_login_asks_for_a_password_where_the_users_config_says_batch_mode(
@@ -349,7 +349,7 @@ class TestTheSetupLogin:
         code, _, err = remote.setup(capsys, "handheld", "handheld")
 
         assert code == 0, err
-        assert f"password asked {_ADDRESS}" in log_lines(remote.world)
+        assert f"password asked player@{_ADDRESS}" in log_lines(remote.world)
 
     def test_other_lines_of_authorized_keys_stay_and_an_old_line_of_this_build_host_goes(
         self, remote: Remote, capsys: pytest.CaptureFixture[str]
@@ -1489,7 +1489,7 @@ class TestTheKeyFirst:
         assert "preferredauthentications" not in own_login
         assert log_lines(remote.world) == [
             "host key shown emu-atlas-dev.handheld",
-            f"password asked {_ADDRESS}",
+            f"password asked player@{_ADDRESS}",
             f"login {_ADDRESS} own",
         ]
 
@@ -1581,7 +1581,7 @@ class TestAKeyWhoseForcedCommandFails:
         assert "handheld took this machine's key, but its forced command ran no install; logging in with your own" in err
         assert log_lines(remote.world)[logged:] == [
             f"login {_ADDRESS} key",
-            f"password asked {_ADDRESS}",
+            f"password asked player@{_ADDRESS}",
             f"login {_ADDRESS} own",
         ]
         assert installed.read_bytes() == DISPATCHER.read_bytes()
@@ -1609,24 +1609,18 @@ class TestAKeyWhoseForcedCommandFails:
 _LOGIN_MARK = "<login {}>"
 
 
-def _own_login_notice(*, user: str = "player", address: str = _ADDRESS, via: str | None = None) -> str:
-    """The notice the setup gives before a login through the user's own access to ``handheld``."""
+def _own_login_notice(*, via: str | None = None) -> str:
+    """The notice the setup gives before a login through the user's own access: one line."""
     if via is None:
-        second = "  An account with no password, as SteamOS ships it, is set up with --print instead.\n"
-    else:
-        second = (
-            "  An account with no password needs a key of yours in its ~/.ssh/authorized_keys, or a password, first:"
-            f" --print cannot set up a target reached through {via}.\n"
-        )
+        return "emu-atlas-dev: an account with no password, as SteamOS ships it, is set up with --print instead.\n"
     return (
-        "emu-atlas-dev: ssh calls handheld 'emu-atlas-dev.handheld' in its questions, the name its host key is"
-        f" recorded under; a password it asks for under that name is the login password of {user} on {address}, not"
-        " one of this tool's.\n" + second
+        "emu-atlas-dev: an account with no password needs a key of yours in its ~/.ssh/authorized_keys, or a"
+        f" password, first: --print cannot set up a target reached through {via}.\n"
     )
 
 
 class TestWhatSshAsksForOnTheUsersOwnLogin:
-    """#817: before a login through the user's own access, the setup says what ssh is about to ask."""
+    """#817, #821 D2: before a login through the user's own access, the setup says what ssh's questions do not."""
 
     @pytest.fixture
     def marked(self, remote: Remote, monkeypatch: pytest.MonkeyPatch) -> Remote:
@@ -1680,17 +1674,203 @@ class TestWhatSshAsksForOnTheUsersOwnLogin:
         assert code == 0, err
         assert _LOGIN_MARK.format("key") in err
         assert _LOGIN_MARK.format("own") not in err
-        assert "ssh calls handheld" not in err
+        assert "an account with no password" not in err
 
-    def test_the_notice_names_the_user_and_address_the_destination_resolved_to(
-        self, remote: Remote, capsys: pytest.CaptureFixture[str]
+    @pytest.mark.parametrize("case", ["no key", "hop"])
+    def test_the_notice_is_one_line_that_names_no_host_key_alias(
+        self, marked: Remote, capsys: pytest.CaptureFixture[str], case: str
     ) -> None:
-        remote.world.configs = {"handheld-alias": {"user": ["deck"], "hostname": [_ADDRESS]}}
+        """#821 D2: the prompt names the target by its own host; the line ahead keeps only the way in without one."""
+        destination = self._prepare(marked, capsys, case)
 
-        code, _, err = remote.setup(capsys, "handheld", "handheld-alias")
+        _, _, err = marked.setup(capsys, "handheld", destination)
+
+        before_login = err[: err.rindex(_LOGIN_MARK.format("own"))].splitlines()
+        assert before_login[-1] + "\n" == _own_login_notice(via="bastion" if case == "hop" else None)
+        assert "emu-atlas-dev.handheld" not in err
+
+
+_OWN_NAME_CASES = {
+    # case: (the destination's ssh -G answer, the name its host key goes by, the host its password prompt names)
+    "port 22": ({"user": ["player"], "hostname": [_ADDRESS]}, _ADDRESS, _ADDRESS),
+    "another port": ({"user": ["player"], "hostname": [_ADDRESS], "port": ["2222"]}, f"[{_ADDRESS}]:2222", _ADDRESS),
+    "jump host": (
+        {"user": ["player"], "hostname": [_ADDRESS], "port": ["2222"], "proxyjump": ["bastion"]},
+        f"[{_ADDRESS}]:2222",
+        _ADDRESS,
+    ),
+    "proxy command": (
+        {"user": ["player"], "hostname": [_ADDRESS], "proxycommand": ["nc %h %p"]},
+        _ADDRESS,
+        _ADDRESS,
+    ),
+    "alias of the user's": (
+        {"user": ["player"], "hostname": [_ADDRESS], "hostkeyalias": ["handheld.lan"]},
+        "handheld.lan",
+        "handheld.lan",
+    ),
+}
+_RECORD = f"emu-atlas-dev.handheld {_HOST_KEY}\n"
+
+
+class TestTheUsersOwnLoginNamesTheTargetByItsOwnHost:
+    """#821 D1: the user's own login names the target as the user's own ssh does; its record is filed under the alias."""
+
+    @pytest.fixture(params=list(_OWN_NAME_CASES))
+    def case(self, request: pytest.FixtureRequest, remote: Remote) -> tuple[str, str]:
+        """*remote*'s ``handheld`` resolved as the case says: the name its host key goes by, and its prompt's host."""
+        config, own_name, prompt = _OWN_NAME_CASES[request.param]
+        remote.world.configs = {"handheld": config, "bastion": {"user": ["jumper"], "hostname": ["203.0.113.5"]}}
+        return own_name, prompt
+
+    @staticmethod
+    def _without_the_key(remote: Remote) -> None:
+        for name in ("id_ed25519", "id_ed25519.pub"):
+            (remote.dev_dir / name).unlink()
+
+    def test_its_questions_name_the_destination_and_the_record_is_filed_under_the_alias(
+        self, remote: Remote, capsys: pytest.CaptureFixture[str], case: tuple[str, str]
+    ) -> None:
+        own_name, prompt = case
+
+        code, _, err = remote.setup(capsys, "handheld", "handheld")
 
         assert code == 0, err
-        assert _own_login_notice(user="deck") in err
+        assert log_lines(remote.world) == [
+            f"host key shown {own_name}",
+            f"password asked player@{prompt}",
+            f"login {_ADDRESS} own",
+        ]
+        assert (remote.dev_dir / "known_hosts").read_text(encoding="utf-8") == _RECORD
+
+    def test_the_keys_login_finds_the_record_with_no_question(
+        self, remote: Remote, capsys: pytest.CaptureFixture[str], case: tuple[str, str]
+    ) -> None:
+        first, _, err = remote.setup(capsys, "handheld", "handheld")
+        assert first == 0, err
+        logged = len(log_lines(remote.world))
+
+        code, _, err = remote.setup(capsys, "handheld", "handheld")
+
+        assert code == 0, err
+        assert log_lines(remote.world)[logged:] == [f"login {_ADDRESS} key"]
+        assert ssh_calls(remote.world)[-1]["batchmode"] == ["yes"]
+
+    @pytest.mark.parametrize("why", ["no key here", "key refused"])
+    def test_a_run_again_through_the_users_own_login_asks_nothing_about_the_recorded_host_key(
+        self, remote: Remote, capsys: pytest.CaptureFixture[str], case: tuple[str, str], why: str
+    ) -> None:
+        _, prompt = case
+        first, _, err = remote.setup(capsys, "handheld", "handheld")
+        assert first == 0, err
+        if why == "no key here":
+            self._without_the_key(remote)
+        else:
+            remote.target().client_address = _MOVED_FROM
+        logged = len(log_lines(remote.world))
+
+        code, _, err = remote.setup(capsys, "handheld", "handheld")
+
+        assert code == 0, err
+        assert log_lines(remote.world)[logged:][-2:] == [f"password asked player@{prompt}", f"login {_ADDRESS} own"]
+        assert not any(line.startswith("host key shown") for line in log_lines(remote.world)[logged:])
+        assert (remote.dev_dir / "known_hosts").read_text(encoding="utf-8") == _RECORD
+
+    def test_a_changed_host_key_is_refused_by_the_users_own_login(
+        self, remote: Remote, capsys: pytest.CaptureFixture[str], case: tuple[str, str]
+    ) -> None:
+        first, _, err = remote.setup(capsys, "handheld", "handheld")
+        assert first == 0, err
+        self._without_the_key(remote)
+        remote.target().host_key = _host_key(2)
+        logged = len(log_lines(remote.world))
+
+        err = fails(remote, capsys, "handheld", "handheld")
+
+        assert "_config" not in ssh_calls(remote.world)[-1]
+        assert log_lines(remote.world)[logged:] == []
+        assert f"the host key at {_ADDRESS} is not the one recorded for handheld" in err
+        assert f"ssh-keygen -R emu-atlas-dev.handheld -f {remote.dev_dir / 'known_hosts'}" in err
+        assert (remote.dev_dir / "known_hosts").read_text(encoding="utf-8") == _RECORD
+
+    def test_a_changed_host_key_is_refused_by_the_keys_login(
+        self, remote: Remote, capsys: pytest.CaptureFixture[str], case: tuple[str, str]
+    ) -> None:
+        first, _, err = remote.setup(capsys, "handheld", "handheld")
+        assert first == 0, err
+        remote.target().host_key = _host_key(2)
+        calls = len(ssh_calls(remote.world))
+
+        err = fails(remote, capsys, "handheld", "handheld")
+
+        (key_login,) = ssh_calls(remote.world)[calls:]
+        assert "_config" in key_login
+        assert f"the host key at {_ADDRESS} is not the one recorded for handheld" in err
+        assert f"ssh-keygen -R emu-atlas-dev.handheld -f {remote.dev_dir / 'known_hosts'}" in err
+
+    def test_the_users_own_login_is_given_no_host_key_alias(
+        self, remote: Remote, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        code, _, err = remote.setup(capsys, "handheld", f"player@{_ADDRESS}")
+
+        assert code == 0, err
+        (own_login,) = ssh_calls(remote.world)
+        assert "hostkeyalias" not in own_login
+        assert own_login["hashknownhosts"] == ["no"]
+        assert own_login["checkhostip"] == ["no"]
+        assert own_login["nohostauthenticationforlocalhost"] == ["no"]
+        assert Path(own_login["userknownhostsfile"][0]).parent != remote.dev_dir
+
+
+class TestRefilingARecord:
+    """#821 D1: the record a login checks is filed under another name and back, the rest of the file untouched."""
+
+    def test_only_the_name_is_replaced_and_every_other_byte_stays(self) -> None:
+        text = (
+            "# kept\n"
+            "emu-atlas-dev.other ssh-ed25519 AAAAother\n"
+            "emu-atlas-dev.handheld ssh-ed25519 AAAAone\n"
+            "\temu-atlas-dev.handheld,192.0.2.20  ssh-rsa AAAAtwo comment\n"
+            "emu-atlas-dev.handheld-two ssh-ed25519 AAAAthree"
+        )
+
+        moved = setup_remote_target.renamed(text, "emu-atlas-dev.handheld", "[192.0.2.20]:2222")
+
+        assert moved == (
+            "# kept\n"
+            "emu-atlas-dev.other ssh-ed25519 AAAAother\n"
+            "[192.0.2.20]:2222 ssh-ed25519 AAAAone\n"
+            "\t[192.0.2.20]:2222,192.0.2.20  ssh-rsa AAAAtwo comment\n"
+            "emu-atlas-dev.handheld-two ssh-ed25519 AAAAthree"
+        )
+        assert setup_remote_target.renamed(moved, "[192.0.2.20]:2222", "emu-atlas-dev.handheld") == text
+
+    def test_a_record_of_another_target_at_the_same_address_is_left_alone(
+        self, remote: Remote, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        other = f"emu-atlas-dev.other {_host_key(3)}\n"
+        remote.dev_dir.mkdir(parents=True)
+        (remote.dev_dir / "known_hosts").write_text(other, encoding="utf-8")
+
+        code, _, err = remote.setup(capsys, "handheld", f"player@{_ADDRESS}")
+
+        assert code == 0, err
+        assert log_lines(remote.world)[0] == f"host key shown {_ADDRESS}"
+        assert (remote.dev_dir / "known_hosts").read_text(encoding="utf-8") == other + _RECORD
+
+    def test_a_changed_host_key_named_with_its_port_behind_a_hop_is_the_targets(self) -> None:
+        destination = setup_remote_target.Destination(
+            text="handheld", user="player", hostname=_ADDRESS, port="2222", proxy_jump="bastion", proxy_command=None
+        )
+        stderr = (
+            "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n"
+            f"Host key for [{_ADDRESS}]:2222 has changed and you have requested strict checking.\n"
+            "Host key verification failed.\n"
+        )
+
+        failure = setup_remote_target.ssh_failure(stderr, name="handheld", destination=destination)
+
+        assert failure.where == "target"
 
 
 class TestHops:
@@ -2317,15 +2497,16 @@ class TestTheTaskAndTheGuide:
             assert pointers, script
             assert set(pointers) <= headings, script
 
-    def test_the_guide_names_the_name_ssh_asks_with_and_whose_password_it_asks_for(self) -> None:
+    def test_the_guide_names_the_name_ssh_asks_with_and_where_the_host_key_is_filed(self) -> None:
+        """#821: the user's own login names the target by its host; the record is filed under the alias after it."""
         guide = " ".join((REPO / "docs" / "remote-target.md").read_text(encoding="utf-8").split())
         alias = setup_remote_target.host_key_alias("<name>")
 
-        assert f"`<user>@{alias}'s password:`" in guide
-        assert (
-            f"a password prompt that names `{alias}` asks for the login password of the destination's user on the"
-            " target, not one of this tool's" in guide
-        )
+        assert "a password prompt as `<user>@<host>'s password:`" in guide
+        assert f"<user>@{alias}" not in guide
+        assert "`[host]:port` on a port other than 22" in guide
+        assert f"and back under `{alias}` once the login ends" in guide
+        assert "asks nothing more about a host key already recorded, and refuses one that changed" in guide
 
     def test_the_guide_names_the_sandboxs_options_as_the_dispatcher_starts_it(self) -> None:
         from scripts import dev_dispatch
