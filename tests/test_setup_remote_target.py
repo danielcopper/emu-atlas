@@ -1866,6 +1866,14 @@ class TestRefilingARecord:
             "emu-atlas-dev.handheld-two ssh-ed25519 AAAAthree"
         )
 
+    def test_a_revoked_line_alone_is_no_record_of_the_target(self) -> None:
+        revoked = "@revoked emu-atlas-dev.handheld ssh-ed25519 AAAAgone\n"
+
+        assert not setup_remote_target.is_recorded(revoked, "emu-atlas-dev.handheld")
+        assert setup_remote_target.is_recorded(revoked + "\temu-atlas-dev.handheld ssh-ed25519 AAAAone\n", "emu-atlas-dev.handheld")
+        assert setup_remote_target.host_names(revoked) == ("@revoked", ["emu-atlas-dev.handheld"])
+        assert setup_remote_target.host_names("# emu-atlas-dev.handheld ssh-ed25519 AAAAone") == ("", [])
+
     def test_a_file_without_the_target_gets_its_lines_at_the_end_and_is_otherwise_unchanged(self) -> None:
         trial = "emu-atlas-dev.other ssh-ed25519 AAAAother"
 
