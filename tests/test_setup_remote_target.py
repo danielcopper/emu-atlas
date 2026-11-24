@@ -1818,32 +1818,62 @@ class TestTheUsersOwnLoginNamesTheTargetByItsOwnHost:
         assert "hostkeyalias" not in own_login
         assert own_login["hashknownhosts"] == ["no"]
         assert own_login["checkhostip"] == ["no"]
+        assert own_login["knownhostscommand"] == ["none"]
         assert own_login["nohostauthenticationforlocalhost"] == ["no"]
+        assert own_login["globalknownhostsfile"] == ["/dev/null"]
         assert Path(own_login["userknownhostsfile"][0]).parent != remote.dev_dir
 
 
 class TestRefilingARecord:
-    """#821 D1: the record a login checks is filed under another name and back, the rest of the file untouched."""
+    """#821 D1: the user's own login checks the target's lines alone, filed under its own name; they come back under
+    the alias, and every other line of the file stays as it was."""
 
-    def test_only_the_name_is_replaced_and_every_other_byte_stays(self) -> None:
-        text = (
+    _TRIAL = (
+        "# kept\n"
+        "emu-atlas-dev.other ssh-ed25519 AAAAother\n"
+        "emu-atlas-dev.handheld ssh-ed25519 AAAAone\n"
+        "\t@revoked emu-atlas-dev.handheld  ssh-ed25519 AAAAgone comment\n"
+        "emu-atlas-dev.other,emu-atlas-dev.handheld ssh-rsa AAAAshared\n"
+        "emu-atlas-dev.other,192.0.2.20 ssh-ed25519 AAAAnamed\n"
+        "emu-atlas-dev.handheld-two ssh-ed25519 AAAAthree"
+    )
+
+    def test_the_own_login_reads_the_targets_lines_alone_a_markers_among_them(self) -> None:
+        own = setup_remote_target.own_login_records(self._TRIAL, "emu-atlas-dev.handheld", "192.0.2.20")
+
+        assert own == (
+            "192.0.2.20 ssh-ed25519 AAAAone\n"
+            "\t@revoked 192.0.2.20  ssh-ed25519 AAAAgone comment\n"
+            "192.0.2.20 ssh-rsa AAAAshared\n"
+        )
+
+    def test_the_targets_lines_come_back_under_the_alias_in_place_and_every_other_line_stays(self) -> None:
+        own = setup_remote_target.own_login_records(self._TRIAL, "emu-atlas-dev.handheld", "192.0.2.20")
+
+        back = setup_remote_target.refiled(
+            self._TRIAL, "emu-atlas-dev.handheld", own + "192.0.2.20 ssh-ed25519 AAAAnew\n"
+        )
+
+        assert back == (
             "# kept\n"
             "emu-atlas-dev.other ssh-ed25519 AAAAother\n"
             "emu-atlas-dev.handheld ssh-ed25519 AAAAone\n"
-            "\temu-atlas-dev.handheld,192.0.2.20  ssh-rsa AAAAtwo comment\n"
+            "\t@revoked emu-atlas-dev.handheld  ssh-ed25519 AAAAgone comment\n"
+            "emu-atlas-dev.handheld ssh-rsa AAAAshared\n"
+            "emu-atlas-dev.handheld ssh-ed25519 AAAAnew\n"
+            "emu-atlas-dev.other ssh-rsa AAAAshared\n"
+            "emu-atlas-dev.other,192.0.2.20 ssh-ed25519 AAAAnamed\n"
             "emu-atlas-dev.handheld-two ssh-ed25519 AAAAthree"
         )
 
-        moved = setup_remote_target.renamed(text, "emu-atlas-dev.handheld", "[192.0.2.20]:2222")
+    def test_a_file_without_the_target_gets_its_lines_at_the_end_and_is_otherwise_unchanged(self) -> None:
+        trial = "emu-atlas-dev.other ssh-ed25519 AAAAother"
 
-        assert moved == (
-            "# kept\n"
-            "emu-atlas-dev.other ssh-ed25519 AAAAother\n"
-            "[192.0.2.20]:2222 ssh-ed25519 AAAAone\n"
-            "\t[192.0.2.20]:2222,192.0.2.20  ssh-rsa AAAAtwo comment\n"
-            "emu-atlas-dev.handheld-two ssh-ed25519 AAAAthree"
+        assert setup_remote_target.own_login_records(trial, "emu-atlas-dev.handheld", "192.0.2.20") == ""
+        assert setup_remote_target.refiled(trial, "emu-atlas-dev.handheld", "") == trial
+        assert setup_remote_target.refiled(trial, "emu-atlas-dev.handheld", "192.0.2.20 ssh-ed25519 AAAAnew\n") == (
+            "emu-atlas-dev.other ssh-ed25519 AAAAother\nemu-atlas-dev.handheld ssh-ed25519 AAAAnew\n"
         )
-        assert setup_remote_target.renamed(moved, "[192.0.2.20]:2222", "emu-atlas-dev.handheld") == text
 
     def test_a_record_of_another_target_at_the_same_address_is_left_alone(
         self, remote: Remote, capsys: pytest.CaptureFixture[str]
@@ -1857,6 +1887,34 @@ class TestRefilingARecord:
         assert code == 0, err
         assert log_lines(remote.world)[0] == f"host key shown {_ADDRESS}"
         assert (remote.dev_dir / "known_hosts").read_text(encoding="utf-8") == other + _RECORD
+
+    def test_another_targets_line_naming_the_address_is_never_taken_for_this_target(
+        self, remote: Remote, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The line carries the key answering at the address: it is still not this target's, so ssh asks."""
+        other = f"emu-atlas-dev.other,{_ADDRESS} {_HOST_KEY}\n"
+        remote.dev_dir.mkdir(parents=True)
+        (remote.dev_dir / "known_hosts").write_text(other, encoding="utf-8")
+
+        code, _, err = remote.setup(capsys, "handheld", f"player@{_ADDRESS}")
+
+        assert code == 0, err
+        assert log_lines(remote.world)[0] == f"host key shown {_ADDRESS}"
+        assert (remote.dev_dir / "known_hosts").read_text(encoding="utf-8") == other + _RECORD
+
+    def test_a_revoked_host_key_of_the_target_is_refused_by_the_users_own_login(
+        self, remote: Remote, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        remote.dev_dir.mkdir(parents=True)
+        (remote.dev_dir / "known_hosts").write_text(
+            _RECORD + f"@revoked emu-atlas-dev.handheld {_HOST_KEY}\n", encoding="utf-8"
+        )
+
+        err = fails(remote, capsys, "handheld", f"player@{_ADDRESS}")
+
+        assert "_config" not in ssh_calls(remote.world)[-1]
+        assert f"the host key at {_ADDRESS} was not accepted" in err
+        assert log_lines(remote.world) == []
 
     def test_a_changed_host_key_named_with_its_port_behind_a_hop_is_the_targets(self) -> None:
         destination = setup_remote_target.Destination(
@@ -2355,14 +2413,30 @@ class TestReadingAnEntryBack:
         assert f'IdentityFile "{key}"' in text
 
         assert setup_remote_target.read_entry(text, "handheld") == setup_remote_target.Destination(
-            text="handheld", user="player", hostname=_ADDRESS, port="22", proxy_jump=None, proxy_command=None
+            text="handheld", user="player", hostname=_ADDRESS, port="22", proxy_jump=None, proxy_command=None,
+            config_host_key_alias="emu-atlas-dev.handheld",
         )
         assert setup_remote_target.read_entry(text, "relay") == setup_remote_target.Destination(
             text="relay", user="other", hostname=_NEW_ADDRESS, port="2222", proxy_jump=None,
-            proxy_command="ssh -W %h:%p jumper@203.0.113.5",
+            proxy_command="ssh -W %h:%p jumper@203.0.113.5", config_host_key_alias="emu-atlas-dev.relay",
         )
         assert setup_remote_target.read_entry(text, "absent") is None
         assert setup_remote_target.read_entry(text, "handheld relay") is None
+
+    def test_a_read_back_entry_is_named_by_its_own_alias_alone(self, tmp_path: Path) -> None:
+        """#821: an entry's HostKeyAlias is the name ssh gives it, so it adds no ``[host]:port`` to the target's names."""
+        destination = setup_remote_target.Destination(
+            text="handheld", user="player", hostname=_ADDRESS, port="2222", proxy_jump=None, proxy_command=None
+        )
+        entry = setup_remote_target.config_entry(
+            "handheld", destination, key=tmp_path / "id_ed25519", known_hosts=tmp_path / "known_hosts"
+        )
+
+        read = setup_remote_target.read_entry("\n".join(entry) + "\n", "handheld")
+
+        assert read is not None
+        assert setup_remote_target.own_host_name(read) == "emu-atlas-dev.handheld"
+        assert setup_remote_target.target_names("handheld", read) == {_ADDRESS, "emu-atlas-dev.handheld", "handheld"}
 
     def test_a_key_given_twice_keeps_its_first_value_as_ssh_does(self) -> None:
         text = f"Host handheld\n    HostName {_ADDRESS}\n    User player\n    HostName {_NEW_ADDRESS}\n"
@@ -2504,9 +2578,19 @@ class TestTheTaskAndTheGuide:
 
         assert "a password prompt as `<user>@<host>'s password:`" in guide
         assert f"<user>@{alias}" not in guide
-        assert "`[host]:port` on a port other than 22" in guide
-        assert f"and back under `{alias}` once the login ends" in guide
-        assert "asks nothing more about a host key already recorded, and refuses one that changed" in guide
+        assert (
+            "an account with no password, as SteamOS ships it, is set up with `--print` (below) — behind a jump host or"
+            " proxy command, with a key or a password of yours first" in guide
+        )
+        assert "both of the setup's logins read only this tool's file, never yours" in guide
+        assert "`[host]:port` on a port other than 22, or the `HostKeyAlias` your SSH config sets for it" in guide
+        assert "the setup copies the target's lines alone, a `@revoked` one among them" in guide
+        assert f"files that file's lines back under `{alias}` once the login ends" in guide
+        assert (
+            "asks nothing more about a host key already recorded, and refuses one that changed or was revoked; no other"
+            " target's line is read for this one" in guide
+        )
+        assert "only the target's host key is filed here; the jump host's stays in your own files" in guide
 
     def test_the_guide_names_the_sandboxs_options_as_the_dispatcher_starts_it(self) -> None:
         from scripts import dev_dispatch
