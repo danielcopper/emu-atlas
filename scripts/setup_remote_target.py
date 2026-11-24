@@ -543,7 +543,7 @@ def install_script(*, public_key: str, build_host: str, written: str, default_fr
 
 def target_names(name: str, destination: Destination) -> set[str]:
     """Every name ssh may give the target *name* in a message: its address, its host key alias, the name the user's own
-    ``ssh`` records its host key under (:func:`own_host_name`), its name — lowercased, as a name is compared
+    ``ssh`` records its host key under (:func:`own_host_name`), its name — lowercased, as ``ssh`` prints each of them
     (:func:`names_host`)."""
     names = {destination.hostname, host_key_alias(name), own_host_name(destination), name}
     return {host.lower() for host in names}
@@ -558,7 +558,7 @@ def failed_where(stderr: str, *, name: str, destination: Destination) -> Where:
     if not destination.via:
         return "target"
     named = {match.group(1) for pattern in _NAMED_HOSTS for match in pattern.finditer(stderr)}
-    if {host.lower() for host in named} & target_names(name, destination):
+    if named & target_names(name, destination):
         return "target"
     return "hop" if named else "either"
 
@@ -632,7 +632,7 @@ def ssh_failure(stderr: str, *, name: str, destination: Destination) -> SshFailu
     unresolved = _UNRESOLVED.search(stderr)
     if unresolved is not None:
         host = unresolved.group(1)
-        on_hop = bool(destination.via) and host.lower() not in target_names(name, destination)
+        on_hop = bool(destination.via) and host not in target_names(name, destination)
         return SshFailure(KIND_UNRESOLVED, "hop" if on_hop else "target", host=host)
     if _NO_SERVER.search(stderr):
         return SshFailure(KIND_NO_SERVER, where)
