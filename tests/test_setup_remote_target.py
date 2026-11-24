@@ -1884,15 +1884,16 @@ class TestRefilingARecord:
         ) == ("emu-atlas-dev.other ssh-ed25519 AAAAother\nemu-atlas-dev.handheld ssh-ed25519 AAAAnew\n")
 
     def test_an_alias_with_upper_case_letters_names_the_lines_ssh_wrote_in_lower_case(self) -> None:
-        """#821: ssh lowercases a HostKeyAlias and every host it writes, and matches names regardless of case."""
+        alias = setup_remote_target.host_key_alias("Deck")
         trial = "emu-atlas-dev.deck ssh-ed25519 AAAAone\nEMU-ATLAS-DEV.Deck,192.0.2.9 ssh-rsa AAAAtwo\n"
 
-        own = setup_remote_target.own_login_records(trial, alias="emu-atlas-dev.Deck", own_name="192.0.2.20")
+        own = setup_remote_target.own_login_records(trial, alias=alias, own_name="192.0.2.20")
         back = setup_remote_target.refiled(
-            trial, alias="emu-atlas-dev.Deck", own_login_file=own + "192.0.2.20 ssh-ed25519 AAAAnew\n"
+            trial, alias=alias, own_login_file=own + "192.0.2.20 ssh-ed25519 AAAAnew\n"
         )
 
-        assert setup_remote_target.is_recorded(trial, "emu-atlas-dev.Deck")
+        assert alias == "emu-atlas-dev.deck"
+        assert setup_remote_target.is_recorded(trial, alias)
         assert own == "192.0.2.20 ssh-ed25519 AAAAone\n192.0.2.20 ssh-rsa AAAAtwo\n"
         assert back == (
             "emu-atlas-dev.deck ssh-ed25519 AAAAone\n"
@@ -1958,8 +1959,7 @@ class TestRefilingARecord:
 
 
 class TestATargetNameWithUpperCaseLetters:
-    """#821: ssh records ``emu-atlas-dev.Deck`` as ``emu-atlas-dev.deck`` and matches it regardless of case; so does the
-    setup, in both logins."""
+    """#821: the host key of the target ``Deck`` is recorded and looked up as ``emu-atlas-dev.deck``, in both logins."""
 
     _RECORD = f"emu-atlas-dev.deck {_HOST_KEY}\n"
 
@@ -2015,7 +2015,31 @@ class TestATargetNameWithUpperCaseLetters:
         assert "_config" not in ssh_calls(remote.world)[-1]
         assert log_lines(remote.world)[logged:] == []
         assert f"the host key at {_ADDRESS} is not the one recorded for Deck" in err
-        assert f"ssh-keygen -R emu-atlas-dev.Deck -f {remote.dev_dir / 'known_hosts'}" in err
+        assert f"ssh-keygen -R emu-atlas-dev.deck -f {remote.dev_dir / 'known_hosts'}" in err
+
+    def test_an_entry_that_names_the_alias_in_its_old_case_is_written_once_in_lower_case(
+        self, remote: Remote, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        first, _, err = remote.setup(capsys, "Deck", f"player@{_ADDRESS}")
+        assert first == 0, err
+        assert "    HostKeyAlias emu-atlas-dev.deck\n" in remote.config()
+        old = remote.config().replace("HostKeyAlias emu-atlas-dev.deck", "HostKeyAlias emu-atlas-dev.Deck")
+        (remote.dev_dir / "ssh_config").write_text(
+            old.replace("written by setup:remote-target on", "by hand on"), encoding="utf-8"
+        )
+
+        code, _, err = remote.setup(capsys, "Deck", f"player@{_ADDRESS}")
+
+        assert code == 0, err
+        assert "    HostKeyAlias emu-atlas-dev.deck\n" in remote.config()
+        assert "emu-atlas-dev.Deck" not in remote.config()
+        assert "by hand on" not in remote.config()
+        written = remote.config()
+
+        third, _, err = remote.setup(capsys, "Deck", f"player@{_ADDRESS}")
+
+        assert third == 0, err
+        assert remote.config() == written
 
     def test_a_changed_host_key_ssh_names_in_lower_case_behind_a_hop_is_the_targets(self) -> None:
         destination = setup_remote_target.Destination(

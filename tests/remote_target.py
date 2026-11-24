@@ -400,8 +400,6 @@ def _check_host_key(
     world: World, target: Target, options: dict[str, list[str]], resolved: dict[str, list[str]], host: str
 ) -> bool:
     port = _setting(options, resolved, "port", "22")
-    # ssh lowercases a HostKeyAlias and every host it writes, and matches a
-    # line's names regardless of case.
     alias = _setting(options, resolved, "hostkeyalias", _host_port(host, port)).lower()
     strict = _setting(options, resolved, "stricthostkeychecking", "ask")
     known_hosts = Path(os.path.expanduser(_setting(options, resolved, "userknownhostsfile", "~/.ssh/known_hosts")))

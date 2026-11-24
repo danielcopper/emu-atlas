@@ -267,8 +267,9 @@ def config_dir() -> pathlib.Path:
 
 
 def host_key_alias(name: str) -> str:
-    """The name the target *name*'s host key is recorded under, whatever its address."""
-    return f"emu-atlas-dev.{name}"
+    """The name the target *name*'s host key is recorded under, whatever its address: in lower case, the form ``ssh``
+    uses it in (:func:`names_host`)."""
+    return f"emu-atlas-dev.{name}".lower()
 
 
 def host_names(line: str) -> tuple[str, list[str]]:
@@ -346,16 +347,15 @@ def own_login_records(known_hosts: str, *, alias: str, own_name: str) -> str:
 
 def refiled(known_hosts: str, *, alias: str, own_login_file: str) -> str:
     """*known_hosts* with its lines that name *alias* (:func:`names_host`) replaced by the lines of *own_login_file*
-    that carry a host field, each with *alias* alone for it, lowercased as ``ssh`` writes a host.
+    that carry a host field, each with *alias* alone for it.
 
     The replacement stands where the first line naming *alias* stood, or at
     the end where none did, the line before it then ended with a newline if it
     had none. A line that names other hosts beside *alias* stays with those,
     without *alias*; every other line stays byte for byte.
     """
-    written = alias.lower()
     back = [
-        _ended(_with_host_names(line, [written]))
+        _ended(_with_host_names(line, [alias]))
         for line in own_login_file.splitlines(keepends=True)
         if host_names(line)[1]
     ]
