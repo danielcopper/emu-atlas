@@ -292,11 +292,23 @@ def _ended(line: str) -> str:
     return line if line.endswith("\n") else line + "\n"
 
 
+def names_host(names: list[str], host: str) -> bool:
+    """Whether *host* is among the host *names*, compared as ``ssh`` compares them: regardless of case.
+
+    ``ssh`` lowercases a HostKeyAlias (ssh.c) and every host it writes into a
+    known-hosts file (hostfile.c ``write_host_entry``), and matches a host
+    against a line's names case-insensitively (match.c ``match_hostname``);
+    a target's name, and so its alias, may hold upper-case letters.
+    """
+    folded = host.lower()
+    return any(name.lower() == folded for name in names)
+
+
 def is_recorded(known_hosts: str, alias: str) -> bool:
-    """Whether a line of *known_hosts* without a marker names *alias* among its host names."""
+    """Whether a line of *known_hosts* without a marker names *alias* among its host names (:func:`names_host`)."""
     for line in known_hosts.splitlines():
         marker, names = host_names(line)
-        if not marker and alias in names:
+        if not marker and names_host(names, alias):
             return True
     return False
 
@@ -318,26 +330,32 @@ def own_host_name(destination: Destination) -> str:
     return f"[{destination.hostname}]:{destination.port}"
 
 
-def own_login_records(known_hosts: str, alias: str, own_name: str) -> str:
-    """The known-hosts file the user's own login checks: the lines of *known_hosts* that name *alias*, a marker's
-    among them, each with *own_name* alone for its host field."""
+def own_login_records(known_hosts: str, *, alias: str, own_name: str) -> str:
+    """The known-hosts file the user's own login checks: the lines of *known_hosts* that name *alias*
+    (:func:`names_host`), a marker's among them, each with *own_name* alone for its host field.
+
+    A line matching the target only through a pattern, ``*`` or the like, is
+    not among them.
+    """
     return "".join(
         _ended(_with_host_names(line, [own_name]))
         for line in known_hosts.splitlines(keepends=True)
-        if alias in host_names(line)[1]
+        if names_host(host_names(line)[1], alias)
     )
 
 
-def refiled(known_hosts: str, alias: str, own_login_file: str) -> str:
-    """*known_hosts* with its lines that name *alias* replaced by every line of *own_login_file*, each with *alias*
-    alone for its host field.
+def refiled(known_hosts: str, *, alias: str, own_login_file: str) -> str:
+    """*known_hosts* with its lines that name *alias* (:func:`names_host`) replaced by the lines of *own_login_file*
+    that carry a host field, each with *alias* alone for it, lowercased as ``ssh`` writes a host.
 
     The replacement stands where the first line naming *alias* stood, or at
-    the end where none did. A line that names other hosts beside *alias* stays
-    with those, without *alias*; every other line stays byte for byte.
+    the end where none did, the line before it then ended with a newline if it
+    had none. A line that names other hosts beside *alias* stays with those,
+    without *alias*; every other line stays byte for byte.
     """
+    written = alias.lower()
     back = [
-        _ended(_with_host_names(line, [alias]))
+        _ended(_with_host_names(line, [written]))
         for line in own_login_file.splitlines(keepends=True)
         if host_names(line)[1]
     ]
@@ -345,13 +363,13 @@ def refiled(known_hosts: str, alias: str, own_login_file: str) -> str:
     placed = False
     for line in known_hosts.splitlines(keepends=True):
         names = host_names(line)[1]
-        if alias not in names:
+        if not names_host(names, alias):
             lines.append(line)
             continue
         if not placed:
             lines += back
             placed = True
-        others = [host for host in names if host != alias]
+        others = [host for host in names if not names_host([host], alias)]
         if others:
             lines.append(_with_host_names(line, others))
     if not placed and back:
@@ -525,8 +543,10 @@ def install_script(*, public_key: str, build_host: str, written: str, default_fr
 
 def target_names(name: str, destination: Destination) -> set[str]:
     """Every name ssh may give the target *name* in a message: its address, its host key alias, the name the user's own
-    ``ssh`` records its host key under (:func:`own_host_name`), its name."""
-    return {destination.hostname, host_key_alias(name), own_host_name(destination), name}
+    ``ssh`` records its host key under (:func:`own_host_name`), its name — lowercased, as a name is compared
+    (:func:`names_host`)."""
+    names = {destination.hostname, host_key_alias(name), own_host_name(destination), name}
+    return {host.lower() for host in names}
 
 
 def failed_where(stderr: str, *, name: str, destination: Destination) -> Where:
@@ -538,7 +558,7 @@ def failed_where(stderr: str, *, name: str, destination: Destination) -> Where:
     if not destination.via:
         return "target"
     named = {match.group(1) for pattern in _NAMED_HOSTS for match in pattern.finditer(stderr)}
-    if named & target_names(name, destination):
+    if {host.lower() for host in named} & target_names(name, destination):
         return "target"
     return "hop" if named else "either"
 
@@ -612,7 +632,7 @@ def ssh_failure(stderr: str, *, name: str, destination: Destination) -> SshFailu
     unresolved = _UNRESOLVED.search(stderr)
     if unresolved is not None:
         host = unresolved.group(1)
-        on_hop = bool(destination.via) and host not in target_names(name, destination)
+        on_hop = bool(destination.via) and host.lower() not in target_names(name, destination)
         return SshFailure(KIND_UNRESOLVED, "hop" if on_hop else "target", host=host)
     if _NO_SERVER.search(stderr):
         return SshFailure(KIND_NO_SERVER, where)
@@ -976,11 +996,11 @@ def setup_login(
     own ``ssh`` does, by its host, and so checks the host key under
     :func:`own_host_name`, in a *known_hosts* of the target's lines alone
     (:func:`log_in_and_install`). ``CheckHostIP=no`` keeps the target's address
-    out of that file, ``KnownHostsCommand=none`` keeps a command of the user's
-    from answering for the host in its place, and
-    ``NoHostAuthenticationForLocalhost=no`` keeps a target reached through a
-    forwarded local port from being let in unchecked and unrecorded — each as
-    a user's config may set once no HostKeyAlias is given. The ``-o`` options
+    out of that file. Once no HostKeyAlias is given, a user's config could
+    also let a KnownHostsCommand answer for the host, or let a target reached
+    through a forwarded local port in unchecked and unrecorded;
+    ``KnownHostsCommand=none`` and ``NoHostAuthenticationForLocalhost=no`` keep
+    both out. The ``-o`` options
     reach the destination's check alone: the ``ssh`` a ProxyJump starts for its
     hop is given none of them, and checks the hop's host key in the user's
     files.
@@ -1122,12 +1142,12 @@ def log_in_and_install(
         public_key=public_key, build_host=plan.build_host, written=plan.written, default_from="", show_host_keys=False
     )
 
-    def log_in(key_config: pathlib.Path | None) -> subprocess.CompletedProcess[str]:
+    def log_in(key_config: pathlib.Path | None, known_hosts: pathlib.Path) -> subprocess.CompletedProcess[str]:
         return setup_login(
             plan.destination,
             name=plan.name,
             script=script,
-            known_hosts=trial_known_hosts if key_config is not None else own_known_hosts,
+            known_hosts=known_hosts,
             key_config=key_config,
             host_key_recorded=host_key_recorded,
         )
@@ -1138,7 +1158,7 @@ def log_in_and_install(
         key_config = scratch / SSH_CONFIG_NAME
         entry = config_entry(plan.name, plan.destination, key=plan.key, known_hosts=trial_known_hosts)
         key_config.write_text("\n".join(entry) + "\n", encoding="utf-8")
-        key_result = log_in(key_config)
+        key_result = log_in(key_config, trial_known_hosts)
         handed_over = hand_over(key_result, name=plan.name, destination=plan.destination)
         if handed_over is not None:
             print(
@@ -1152,11 +1172,11 @@ def log_in_and_install(
         alias = host_key_alias(plan.name)
         trial = trial_known_hosts.read_text(encoding="utf-8")
         own_known_hosts.write_text(  # NOSONAR S2083: fixed name in this run's temp dir; text is content
-            own_login_records(trial, alias, own_host_name(plan.destination)), encoding="utf-8"
+            own_login_records(trial, alias=alias, own_name=own_host_name(plan.destination)), encoding="utf-8"
         )
-        result = log_in(None)
+        result = log_in(None, own_known_hosts)
         trial_known_hosts.write_text(  # NOSONAR S2083: fixed name in this run's temp dir; text is content
-            refiled(trial, alias, own_known_hosts.read_text(encoding="utf-8")), encoding="utf-8"
+            refiled(trial, alias=alias, own_login_file=own_known_hosts.read_text(encoding="utf-8")), encoding="utf-8"
         )
 
     if installed_from(result) is None:

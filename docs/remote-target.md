@@ -32,13 +32,15 @@ the setup reads with `ssh -G` and never writes. `<name>` is yours to choose — 
 3. **It records the target's host key** in this tool's own known-hosts file, `~/.config/emu-atlas-dev/known_hosts`. At
    first contact `ssh` shows the fingerprint and asks, as it always does — even for a machine your own
    `~/.ssh/known_hosts` already knows, because both of the setup's logins read only this tool's file, never yours. The
-   record is filed under the target's name (`emu-atlas-dev.<name>`) rather than its address, so a target at a new
-   address keeps it. Your own login looks the host key up under the name your own `ssh` gives the destination — its
-   host, `[host]:port` on a port other than 22, or the `HostKeyAlias` your SSH config sets for it — so for that login
-   the setup copies the target's lines alone, a `@revoked` one among them, into a file of their own under that name, and
-   files that file's lines back under `emu-atlas-dev.<name>` once the login ends. Either login then asks nothing more
-   about a host key already recorded, and refuses one that changed or was revoked; no other target's line is read for
-   this one. Behind a jump host, only the target's host key is filed here; the jump host's stays in your own files.
+   record is filed under the target's name (`emu-atlas-dev.<name>`, in lower case, as `ssh` writes every host) rather
+   than its address, so a target at a new address keeps it. Your own login looks the host key up under the name your own
+   `ssh` gives the destination — its host, `[host]:port` on a port other than 22, or the `HostKeyAlias` your SSH config
+   sets for it — so for that login the setup copies the target's lines alone, a `@revoked` one among them, into a file
+   of their own under that name, and files that file's lines back under `emu-atlas-dev.<name>` once the login ends.
+   Either login then asks nothing more about a host key already recorded, and refuses one that changed or that a
+   `@revoked` line naming the target revokes (a wildcard revocation reaches only the key's login); no other target's
+   line counts for this one. Behind a jump host, only the target's host key is filed here; the jump host's stays in your
+   own files.
 4. **It checks that the target has what a probe needs**, still before writing anything there: `/usr/bin/python3` at or
    above the package's Python floor (`requires-python` in `pyproject.toml`), and `/usr/bin/bwrap` able to start the
    sandbox every probe runs in.
