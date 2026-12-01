@@ -172,8 +172,8 @@ live round that saves in a game stays at the device.
   existing `.venv` when `mise.toml`'s Python moves — it keeps running the old interpreter without a word — so an
   existing checkout or worktree runs `rm -rf .venv && mise run setup` once after such a move. The harness LSP
   diagnostics resolve against the _main checkout_ while you work in a worktree — trust `mise run test`, not stale
-  diagnostics. The shell cwd resets between Bash calls: use absolute paths into the worktree (`mise -C <wt>`,
-  `git -C <wt>`, `<wt>/.venv/bin/…`).
+  diagnostics. The shell cwd resets between Bash calls: use absolute paths into the worktree (`env -C <wt> mise …`,
+  `git -C <wt>`, `<wt>/.venv/bin/…`); not `mise -C <wt>`, which also loads the main checkout's `mise.toml`.
 - The `machines` vector family (schema 5) models whole machines as plain data. `vectors/README.md` is the one
   description of its format — every input key, the question each query key asks, and how an expected block is asserted —
   so read it before writing or editing a vector; `tests/test_vectors_readme.py` fails when the validator accepts an
