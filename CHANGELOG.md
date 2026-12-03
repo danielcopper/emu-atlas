@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.36.1](https://github.com/danielcopper/emu-atlas/compare/v0.36.0...v0.36.1) (2026-12-03)
+
+
+### Documentation
+
+* run mise in a worktree with env -C ([#826](https://github.com/danielcopper/emu-atlas/issues/826)) ([32cd918](https://github.com/danielcopper/emu-atlas/commit/32cd918f013e0888cd694fc80d8da197ca867681))
+
 ## [0.36.0](https://github.com/danielcopper/emu-atlas/compare/v0.35.0...v0.36.0) (2026-11-23)
 
 
