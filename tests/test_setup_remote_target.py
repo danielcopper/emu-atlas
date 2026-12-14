@@ -2392,6 +2392,23 @@ class TestArguments:
         assert code == 0, err
         assert remote.config().count("Host Deck\n") == 1
 
+    def test_a_name_with_an_entry_of_its_own_passes_beside_one_differing_only_in_case(self, tmp_path: Path) -> None:
+        """Two such targets set up before the refusal existed can each still be set up again."""
+        destination = setup_remote_target.Destination(
+            text=f"player@{_ADDRESS}", user="player", hostname=_ADDRESS, port="22", proxy_jump=None, proxy_command=None
+        )
+        config = ""
+        for name in ("Deck", "deck"):
+            entry = setup_remote_target.config_entry(
+                name, destination, key=tmp_path / "id_ed25519", known_hosts=tmp_path / "known_hosts"
+            )
+            config = setup_remote_target.updated_config(config, name, entry, f"# {name}")
+
+        for name in ("Deck", "deck"):
+            setup_remote_target.check_name_unclaimed(name, config)
+        with pytest.raises(setup_remote_target.SetupError, match="named Deck, which differs from DECK"):
+            setup_remote_target.check_name_unclaimed("DECK", config)
+
     def test_a_destination_that_reads_as_an_option_is_refused(
         self, remote: Remote, capsys: pytest.CaptureFixture[str]
     ) -> None:

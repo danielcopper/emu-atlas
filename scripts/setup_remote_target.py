@@ -948,13 +948,17 @@ def entry_names(config: str) -> list[str]:
 
 
 def check_name_unclaimed(name: str, config: str) -> None:
-    """Refuse *name* where *config* holds an entry whose name differs from it only in upper and lower case.
+    """Refuse a new *name* where *config* holds an entry whose name differs from it only in upper and lower case; a
+    name with an entry of its own is no new name.
 
     ``ssh`` tells the two entries apart, as it matches ``Host`` case-sensitively,
     but files both targets' host keys under one alias (:func:`host_key_alias`).
     """
-    for existing in entry_names(config):
-        if existing != name and existing.lower() == name.lower():
+    names = entry_names(config)
+    if name in names:
+        return
+    for existing in names:
+        if existing.lower() == name.lower():
             raise SetupError(
                 f"{PREFIX}: this machine already set up a target named {existing}, which differs from {name} only in"
                 f" upper and lower case: ssh would file the host keys of both under one record,"
