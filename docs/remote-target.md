@@ -13,7 +13,9 @@ mise run probe --target <name> <script> [arguments]         # or run a probe scr
 ```
 
 `<destination>` is anything your own `ssh` reaches: `player@192.0.2.20`, or an alias from your `~/.ssh/config`, which
-the setup reads with `ssh -G` and never writes. `<name>` is yours to choose — letters, digits, `.`, `_` and `-`.
+the setup reads with `ssh -G` and never writes. `<name>` is yours to choose — letters, digits, `.`, `_` and `-`. A name
+that differs from one already set up only in upper and lower case is refused: `ssh` tells the two apart, but files the
+host keys of both under one record.
 
 ## What the setup does
 
@@ -22,17 +24,25 @@ the setup reads with `ssh -G` and never writes. `<name>` is yours to choose — 
    logs in through your own `ssh` instead — with whatever access that already has: a password, or a key from your agent
    or your SSH config — when there is no key yet, when the target refuses the key, when the target takes the key but its
    dispatcher runs no install (gone, or one that does not take the setup request), and when a jump host on the way stops
-   the key's login, since your own config may pass it. Before each such login it says what `ssh` is about to ask: `ssh`
-   calls the target `emu-atlas-dev.<name>` in its questions — at the host key (item 3) and in a password prompt,
-   `<user>@emu-atlas-dev.<name>'s password:` — and a password prompt that names `emu-atlas-dev.<name>` asks for the
-   login password of the destination's user on the target, not one of this tool's. For an account with no password, see
-   `--print` below.
+   the key's login, since your own config may pass it. That login names the target as your own `ssh` does: by its host
+   at the host key (item 3), and in a password prompt as `<user>@<host>'s password:`, which asks for the login password
+   of the destination's user on the target. Before it, the setup says what those questions leave out: an account with no
+   password, as SteamOS ships it, is set up with `--print` (below) — behind a jump host or proxy command, with a key or
+   a password of yours first.
 2. **It creates the build host's key for targets** if there is none: `~/.config/emu-atlas-dev/id_ed25519` (under
    `$XDG_CONFIG_HOME` where that is set). One key serves every target; its comment is `emu-atlas-dev@<build host>`.
 3. **It records the target's host key** in this tool's own known-hosts file, `~/.config/emu-atlas-dev/known_hosts`. At
    first contact `ssh` shows the fingerprint and asks, as it always does — even for a machine your own
-   `~/.ssh/known_hosts` already knows, because that file is not the one the target's entry names. The record is filed
-   under the target's name (`emu-atlas-dev.<name>`) rather than its address, so a target at a new address keeps it.
+   `~/.ssh/known_hosts` already knows, because both of the setup's logins read only this tool's file, never yours. The
+   record is filed under the target's name (`emu-atlas-dev.<name>`, in lower case, as `ssh` writes every host) rather
+   than its address, so a target at a new address keeps it. Your own login looks the host key up under the name your own
+   `ssh` gives the destination — its host, `[host]:port` on a port other than 22, or the `HostKeyAlias` your SSH config
+   sets for it — so for that login the setup copies the target's lines alone, a `@revoked` one among them, into a file
+   of their own under that name, and files that file's lines back under `emu-atlas-dev.<name>` once the login ends.
+   Either login then asks nothing more about a host key already recorded, and refuses one that changed or that a
+   `@revoked` line naming the target revokes (a wildcard revocation reaches only the key's login); no other target's
+   line counts for this one. Behind a jump host, only the target's host key is filed here; the jump host's stays in your
+   own files.
 4. **It checks that the target has what a probe needs**, still before writing anything there: `/usr/bin/python3` at or
    above the package's Python floor (`requires-python` in `pyproject.toml`), and `/usr/bin/bwrap` able to start the
    sandbox every probe runs in.

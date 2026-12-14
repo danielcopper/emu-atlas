@@ -41,6 +41,9 @@ KEY_NAME = "id_ed25519"
 PUBLIC_KEY_NAME = f"{KEY_NAME}.pub"
 SSH_CONFIG_NAME = "ssh_config"
 KNOWN_HOSTS_NAME = "known_hosts"
+# The file the user's own login checks the host key in, beside the trial copy
+# of KNOWN_HOSTS_NAME in a setup run's scratch directory.
+OWN_LOGIN_KNOWN_HOSTS_NAME = "own_login_known_hosts"
 
 # Where the install script puts the dispatcher and the copied trees on the
 # target, relative to the target user's home.
@@ -119,6 +122,13 @@ _HOSTNAME = "hostname"
 _PORT = "port"
 _PROXY_JUMP = "proxyjump"
 _PROXY_COMMAND = "proxycommand"
+_HOST_KEY_ALIAS = "hostkeyalias"
+
+_DEFAULT_PORT = "22"
+# A known-hosts line: leading blanks, an optional marker (@revoked,
+# @cert-authority), the host field, and the rest (sshd(8), SSH_KNOWN_HOSTS
+# FILE FORMAT).
+_KNOWN_HOSTS_LINE = re.compile(r"(\s*)(@\S+\s+)?(\S+)(.*)", re.DOTALL)
 
 
 Where = Literal["target", "hop", "either"]
@@ -196,6 +206,9 @@ class Destination:
     port: str
     proxy_jump: str | None
     proxy_command: str | None
+    config_host_key_alias: str | None = None
+    """The HostKeyAlias the config :attr:`text` was read from gives it, if any: the user's own, through ``ssh -G``;
+    this tool's, ``emu-atlas-dev.<name>``, for an entry read back."""
 
     @property
     def via(self) -> str | None:
@@ -254,17 +267,116 @@ def config_dir() -> pathlib.Path:
 
 
 def host_key_alias(name: str) -> str:
-    """The name the target *name*'s host key is recorded under, whatever its address."""
-    return f"emu-atlas-dev.{name}"
+    """The name the target *name*'s host key is recorded under, whatever its address: in lower case, the form ``ssh``
+    uses it in (:func:`names_host`)."""
+    return f"emu-atlas-dev.{name}".lower()
+
+
+def host_names(line: str) -> tuple[str, list[str]]:
+    """The marker and the host names of the known-hosts *line*: ``@revoked``, ``@cert-authority`` or nothing, and the
+    names of its host field, the field after the marker; no names for a blank line or a comment."""
+    match = _KNOWN_HOSTS_LINE.match(line)
+    if match is None or match.group(3).startswith("#"):
+        return "", []
+    return (match.group(2) or "").strip(), match.group(3).split(",")
+
+
+def _with_host_names(line: str, names: list[str]) -> str:
+    """The known-hosts *line* with *names* for its host field, its marker and every other byte as they were."""
+    match = _KNOWN_HOSTS_LINE.match(line)
+    if match is None:
+        raise ValueError(f"no host field in the known-hosts line {line!r}")
+    return match.group(1) + (match.group(2) or "") + ",".join(names) + match.group(4)
+
+
+def _ended(line: str) -> str:
+    return line if line.endswith("\n") else line + "\n"
+
+
+def names_host(names: list[str], host: str) -> bool:
+    """Whether *host* is among the host *names*, compared as ``ssh`` compares them: regardless of case.
+
+    ``ssh`` lowercases a HostKeyAlias (ssh.c) and every host it writes into a
+    known-hosts file (hostfile.c ``write_host_entry``), and matches a host
+    against a line's names case-insensitively (match.c ``match_hostname``);
+    a line written by hand may hold upper-case letters.
+    """
+    folded = host.lower()
+    return any(name.lower() == folded for name in names)
 
 
 def is_recorded(known_hosts: str, alias: str) -> bool:
-    """Whether a line of *known_hosts* names *alias* among its host names, its first field."""
+    """Whether a line of *known_hosts* without a marker names *alias* among its host names (:func:`names_host`)."""
     for line in known_hosts.splitlines():
-        fields = line.split()
-        if fields and alias in fields[0].split(","):
+        marker, names = host_names(line)
+        if not marker and names_host(names, alias):
             return True
     return False
+
+
+def own_host_name(destination: Destination) -> str:
+    """The name the user's own ``ssh`` records and checks *destination*'s host key under.
+
+    The HostKeyAlias the config gives it, where it gives one; else the host
+    ``ssh -G`` resolved, bare on port 22 and ``[host]:port`` on any other —
+    sshconnect.c ``get_hostfile_hostname_ipaddr``, through misc.c
+    ``put_host_port``. Behind a ProxyJump or a ProxyCommand the name is the
+    same: the host key checked is the destination's, named by its own HostName
+    and Port.
+    """
+    if destination.config_host_key_alias:
+        return destination.config_host_key_alias
+    if destination.port == _DEFAULT_PORT:
+        return destination.hostname
+    return f"[{destination.hostname}]:{destination.port}"
+
+
+def own_login_records(known_hosts: str, *, alias: str, own_name: str) -> str:
+    """The known-hosts file the user's own login checks: the lines of *known_hosts* that name *alias*
+    (:func:`names_host`), a marker's among them, each with *own_name* alone for its host field.
+
+    A line matching the target only through a pattern, ``*`` or the like, is
+    not among them.
+    """
+    return "".join(
+        _ended(_with_host_names(line, [own_name]))
+        for line in known_hosts.splitlines(keepends=True)
+        if names_host(host_names(line)[1], alias)
+    )
+
+
+def refiled(known_hosts: str, *, alias: str, own_login_file: str) -> str:
+    """*known_hosts* with its lines that name *alias* (:func:`names_host`) replaced by the lines of *own_login_file*
+    that carry a host field, each with *alias* alone for it.
+
+    The replacement stands where the first line naming *alias* stood, or at
+    the end where none did, the line before it then ended with a newline if it
+    had none. A line that names other hosts beside *alias* stays with those,
+    without *alias*; every other line stays byte for byte.
+    """
+    back = [
+        _ended(_with_host_names(line, [alias]))
+        for line in own_login_file.splitlines(keepends=True)
+        if host_names(line)[1]
+    ]
+    lines: list[str] = []
+    placed = False
+    for line in known_hosts.splitlines(keepends=True):
+        names = host_names(line)[1]
+        if not names_host(names, alias):
+            lines.append(line)
+            continue
+        if not placed:
+            lines += back
+            placed = True
+        others = [host for host in names if not names_host([host], alias)]
+        if others:
+            lines.append(_with_host_names(line, others))
+    if not placed and back:
+        if lines:
+            lines[-1] = _ended(lines[-1])
+        lines += back
+    return "".join(lines)
 
 
 def build_host_name() -> str:
@@ -322,9 +434,10 @@ def resolve(text: str, port: str | None = None) -> Destination:
         text=text,
         user=user,
         hostname=hostname,
-        port=_single(answer, _PORT) or "22",
+        port=_single(answer, _PORT) or _DEFAULT_PORT,
         proxy_jump=_single(answer, _PROXY_JUMP),
         proxy_command=_single(answer, _PROXY_COMMAND),
+        config_host_key_alias=_single(answer, _HOST_KEY_ALIAS),
     )
 
 
@@ -429,8 +542,11 @@ def install_script(*, public_key: str, build_host: str, written: str, default_fr
 
 
 def target_names(name: str, destination: Destination) -> set[str]:
-    """Every name ssh may give the target *name* in a message: its address, its host key alias, its name."""
-    return {destination.hostname, host_key_alias(name), name}
+    """Every name ssh may give the target *name* in a message: its address, its host key alias, the name the user's own
+    ``ssh`` records its host key under (:func:`own_host_name`), its name — lowercased, as ``ssh`` prints each of them
+    (:func:`names_host`)."""
+    names = {destination.hostname, host_key_alias(name), own_host_name(destination), name}
+    return {host.lower() for host in names}
 
 
 def failed_where(stderr: str, *, name: str, destination: Destination) -> Where:
@@ -802,9 +918,10 @@ def read_entry(config: str, name: str) -> Destination | None:
         text=name,
         user=settings[_USER],
         hostname=settings[_HOSTNAME],
-        port=settings.get(_PORT, "22"),
+        port=settings.get(_PORT, _DEFAULT_PORT),
         proxy_jump=settings.get(_PROXY_JUMP),
         proxy_command=settings.get(_PROXY_COMMAND),
+        config_host_key_alias=settings.get(_HOST_KEY_ALIAS),
     )
 
 
@@ -818,6 +935,36 @@ def check_arguments(name: str, destination: str) -> None:
     check_name(name)
     if not destination or destination.startswith("-"):
         raise SetupError(f"{PREFIX}: {destination!r} is no destination ssh could reach.")
+
+
+def entry_names(config: str) -> list[str]:
+    """The target names this tool's SSH config *config* holds an entry for, as :func:`updated_config` writes them."""
+    names = []
+    for lines in config_blocks(config):
+        words = next((line.split() for line in lines if not line.startswith("#")), [])
+        if len(words) == 2 and words[0] == "Host":
+            names.append(words[1])
+    return names
+
+
+def check_name_unclaimed(name: str, config: str) -> None:
+    """Refuse a new *name* where *config* holds an entry whose name differs from it only in upper and lower case; a
+    name with an entry of its own is no new name.
+
+    ``ssh`` tells the two entries apart, as it matches ``Host`` case-sensitively,
+    but files both targets' host keys under one alias (:func:`host_key_alias`).
+    """
+    names = entry_names(config)
+    if name in names:
+        return
+    for existing in names:
+        if existing.lower() == name.lower():
+            raise SetupError(
+                f"{PREFIX}: this machine already set up a target named {existing}, which differs from {name} only in"
+                f" upper and lower case: ssh would file the host keys of both under one record,"
+                f" {host_key_alias(name)}.\n"
+                f"  Run the setup with the name {existing}, or give the new target a name of its own."
+            )
 
 
 def run_print(name: str, destination_text: str) -> int:
@@ -875,7 +1022,18 @@ def setup_login(
     a key offered after the user's agent keys could meet the server's
     MaxAuthTries before it is tried. The user's own login reads the user's
     config, *known_hosts* given beside it, with ``BatchMode=no`` whatever that
-    config says, so a password can be asked.
+    config says, so a password can be asked. It names the target as the user's
+    own ``ssh`` does, by its host, and so checks the host key under
+    :func:`own_host_name`, in a *known_hosts* of the target's lines alone
+    (:func:`log_in_and_install`). ``CheckHostIP=no`` keeps the target's address
+    out of that file. Once no HostKeyAlias is given, a user's config could
+    also let a KnownHostsCommand answer for the host, or let a target reached
+    through a forwarded local port in unchecked and unrecorded;
+    ``KnownHostsCommand=none`` and ``NoHostAuthenticationForLocalhost=no`` keep
+    both out. The ``-o`` options
+    reach the destination's check alone: the ``ssh`` a ProxyJump starts for its
+    hop is given none of them, and checks the hop's host key in the user's
+    files.
 
     Every login asks about a host key it has not recorded, whatever a config
     says, and opens a connection of its own: one shared through a ControlMaster
@@ -891,7 +1049,9 @@ def setup_login(
         options += [
             f'UserKnownHostsFile="{known_hosts}"',
             "GlobalKnownHostsFile=/dev/null",
-            f"HostKeyAlias={host_key_alias(name)}",
+            "CheckHostIP=no",
+            "KnownHostsCommand=none",
+            "NoHostAuthenticationForLocalhost=no",
             "BatchMode=no",
         ]
         target = destination.text
@@ -962,19 +1122,18 @@ class Plan:
         return self.directory / SSH_CONFIG_NAME
 
 
-def own_login_notice(name: str, destination: Destination) -> str:
-    """What the setup says before a login through the user's own access: what ``ssh`` is about to ask."""
-    notice = (
-        f"{PREFIX}: ssh calls {name} '{host_key_alias(name)}' in its questions, the name its host key is recorded"
-        f" under; a password it asks for under that name is the login password of {destination.user} on"
-        f" {destination.hostname}, not one of this tool's.\n"
-    )
+def own_login_notice(destination: Destination) -> str:
+    """What the setup says before a login through the user's own access: what ``ssh``'s questions do not say.
+
+    They name the target as the user's own ``ssh`` does; what they leave out is
+    the way in for an account with no password.
+    """
     if destination.via:
-        return notice + (
-            "  An account with no password needs a key of yours in its ~/.ssh/authorized_keys, or a password, first:"
-            f" --print cannot set up a target reached through {destination.via}."
+        return (
+            f"{PREFIX}: an account with no password needs a key of yours in its ~/.ssh/authorized_keys, or a"
+            f" password, first: --print cannot set up a target reached through {destination.via}."
         )
-    return notice + "  An account with no password, as SteamOS ships it, is set up with --print instead."
+    return f"{PREFIX}: an account with no password, as SteamOS ships it, is set up with --print instead."
 
 
 _HANDING_OVER: dict[HandOver, str] = {
@@ -990,9 +1149,17 @@ def log_in_and_install(
     """Install through the key's login, else the user's own; the login that installed.
 
     Both logins record a host key into a trial copy of the known-hosts file in
-    *scratch*, which only a finished install puts in place.
+    *scratch*, which only a finished install puts in place. The key's login
+    reads it whole and finds the target there under :func:`host_key_alias`.
+    The user's own login reads a file of its own in *scratch* instead: the
+    target's lines alone, a marker's among them, named :func:`own_host_name`
+    (:func:`own_login_records`), so a recorded key is checked, a revoked or a
+    changed one refused, and no other target's line is read for this one. Once
+    it ends, every line of that file replaces the target's in the trial copy,
+    named by the alias again (:func:`refiled`), where the key's logins look.
     """
     trial_known_hosts = scratch / KNOWN_HOSTS_NAME
+    own_known_hosts = scratch / OWN_LOGIN_KNOWN_HOSTS_NAME
     trial_known_hosts.write_text(recorded, encoding="utf-8")  # NOSONAR S2083: fixed name in this run's temp dir; text is content
     host_key_recorded = is_recorded(recorded, host_key_alias(plan.name))
     if not host_key_recorded:
@@ -1005,12 +1172,12 @@ def log_in_and_install(
         public_key=public_key, build_host=plan.build_host, written=plan.written, default_from="", show_host_keys=False
     )
 
-    def log_in(key_config: pathlib.Path | None) -> subprocess.CompletedProcess[str]:
+    def log_in(key_config: pathlib.Path | None, known_hosts: pathlib.Path) -> subprocess.CompletedProcess[str]:
         return setup_login(
             plan.destination,
             name=plan.name,
             script=script,
-            known_hosts=trial_known_hosts,
+            known_hosts=known_hosts,
             key_config=key_config,
             host_key_recorded=host_key_recorded,
         )
@@ -1021,7 +1188,7 @@ def log_in_and_install(
         key_config = scratch / SSH_CONFIG_NAME
         entry = config_entry(plan.name, plan.destination, key=plan.key, known_hosts=trial_known_hosts)
         key_config.write_text("\n".join(entry) + "\n", encoding="utf-8")
-        key_result = log_in(key_config)
+        key_result = log_in(key_config, trial_known_hosts)
         handed_over = hand_over(key_result, name=plan.name, destination=plan.destination)
         if handed_over is not None:
             print(
@@ -1031,8 +1198,16 @@ def log_in_and_install(
     if key_result is not None and handed_over is None:
         result = key_result
     else:
-        print(own_login_notice(plan.name, plan.destination), file=sys.stderr)
-        result = log_in(None)
+        print(own_login_notice(plan.destination), file=sys.stderr)
+        alias = host_key_alias(plan.name)
+        trial = trial_known_hosts.read_text(encoding="utf-8")
+        own_known_hosts.write_text(  # NOSONAR S2083: fixed name in this run's temp dir; text is content
+            own_login_records(trial, alias=alias, own_name=own_host_name(plan.destination)), encoding="utf-8"
+        )
+        result = log_in(None, own_known_hosts)
+        trial_known_hosts.write_text(  # NOSONAR S2083: fixed name in this run's temp dir; text is content
+            refiled(trial, alias=alias, own_login_file=own_known_hosts.read_text(encoding="utf-8")), encoding="utf-8"
+        )
 
     if installed_from(result) is None:
         message = failure_message(
@@ -1040,7 +1215,7 @@ def log_in_and_install(
             name=plan.name,
             destination=plan.destination,
             key_refused=handed_over == "refused",
-            known_hosts=(plan.known_hosts, trial_known_hosts),
+            known_hosts=(plan.known_hosts, trial_known_hosts, own_known_hosts),
         )
         if handed_over == FORCED_COMMAND and key_result is not None:
             message += (
@@ -1151,6 +1326,8 @@ def main(argv: list[str] | None = None) -> int:
     arguments = parser.parse_args(argv)
     try:
         check_arguments(arguments.name, arguments.destination)
+        ssh_config = config_dir() / SSH_CONFIG_NAME
+        check_name_unclaimed(arguments.name, read_text(ssh_config) if ssh_config.is_file() else "")
         if arguments.print_script:
             return run_print(arguments.name, arguments.destination)
         return run_setup(arguments.name, arguments.destination)

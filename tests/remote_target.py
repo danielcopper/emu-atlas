@@ -17,16 +17,21 @@ on OpenSSH's messages, not measured against a real server:
 - a host it has no :class:`Target` for cannot be resolved, and one that is not
   ``serving`` refuses the connection;
 - the host key is checked against ``UserKnownHostsFile`` under
-  ``HostKeyAlias``: a different recorded key fails as a changed host key, an
-  unrecorded one is "shown" (logged) and appended — unless the world declines
-  it, or ``StrictHostKeyChecking`` is ``yes``, or ``BatchMode`` is ``yes``, which
-  leaves ssh no way to ask;
+  ``HostKeyAlias``, or without one under the host, ``[host]:port`` off port 22,
+  lowercased and matched regardless of case as in ssh:
+  a different recorded key fails as a changed host key, an unrecorded one is
+  "shown" (logged under that name) and appended under it — unless the world
+  declines it, or ``StrictHostKeyChecking`` is ``yes``, or ``BatchMode`` is
+  ``yes``, which leaves ssh no way to ask. Any recorded line with the key
+  passes, as in ssh; a ``@revoked`` line with it fails first;
 - authentication runs in OpenSSH's order: the user's agent keys (none with
   ``IdentitiesOnly=yes``), then each ``IdentityFile`` against the target's real
   ``authorized_keys`` — honouring ``from=`` against the address the target sees
   and running ``command=`` with ``SSH_ORIGINAL_COMMAND`` — then a password,
-  unless ``BatchMode=yes`` or ``PreferredAuthentications`` leaves it out; every
-  refused key counts towards the target's ``MaxAuthTries``;
+  unless ``BatchMode=yes`` or ``PreferredAuthentications`` leaves it out, asked
+  (logged) as ``user@host`` with the host its prompt names, the
+  ``HostKeyAlias`` where one is set; every refused key counts towards the
+  target's ``MaxAuthTries``;
 - a login runs its command with ``/bin/sh -c`` in the target's home, with
   ``SSH_CLIENT`` set, after whatever the target's login files print on stderr
   and on stdout;
@@ -299,6 +304,8 @@ def _ssh_g(world: World, argv: list[str]) -> int:
         answer["user"] = [user]
     if port is not None:
         answer["port"] = [port]
+    if "hostkeyalias" in answer:
+        answer["hostkeyalias"] = [alias.lower() for alias in answer["hostkeyalias"]]  # as ssh.c tidies it
     for key, values in answer.items():
         for value in values:
             print(f"{key} {value}")
@@ -361,20 +368,53 @@ def _changed_host_key(known_hosts: Path, line_number: int, alias: str) -> None:
     )
 
 
+def _host_port(host: str, port: str) -> str:
+    """*host* as a known-hosts file names it: bare on port 22, ``[host]:port`` on any other."""
+    return host if port == "22" else f"[{host}]:{port}"
+
+
+def _known_host(line: str) -> tuple[str, list[str], str]:
+    """A known-hosts line's marker (``@revoked``, or nothing), its host names and its key."""
+    fields = line.split()
+    marker = fields.pop(0) if fields and fields[0].startswith("@") else ""
+    if len(fields) < 3 or fields[0].startswith("#"):
+        return marker, [], ""
+    return marker, fields[0].split(","), f"{fields[1]} {fields[2]}"
+
+
+def _revoked_host_key(alias: str) -> None:
+    print(
+        "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n"
+        "@       WARNING: REVOKED HOST KEY DETECTED!               @\n"
+        "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n"
+        f"The ED25519 host key for {alias} is marked as revoked.\n"
+        "This could mean that a stolen key is being used to\n"
+        "impersonate this host.\n"
+        f"ED25519 host key for {alias} was revoked and you have requested strict checking.\n"
+        "Host key verification failed.",
+        file=sys.stderr,
+    )
+
+
 def _check_host_key(
     world: World, target: Target, options: dict[str, list[str]], resolved: dict[str, list[str]], host: str
 ) -> bool:
-    alias = _setting(options, resolved, "hostkeyalias", host)
+    port = _setting(options, resolved, "port", "22")
+    alias = _setting(options, resolved, "hostkeyalias", _host_port(host, port)).lower()
     strict = _setting(options, resolved, "stricthostkeychecking", "ask")
     known_hosts = Path(os.path.expanduser(_setting(options, resolved, "userknownhostsfile", "~/.ssh/known_hosts")))
     lines = known_hosts.read_text(encoding="utf-8").splitlines() if known_hosts.exists() else []
-    for number, line in enumerate(lines, start=1):
-        names, _, key = line.partition(" ")
-        if alias in names.split(","):
-            if key.strip() == target.host_key:
-                return True
-            _changed_host_key(known_hosts, number, alias)
-            return False
+    recorded = [(number, *_known_host(line)) for number, line in enumerate(lines, start=1)]
+    named = [(number, marker, key) for number, marker, names, key in recorded if alias in map(str.lower, names)]
+    if any(marker == "@revoked" and key == target.host_key for _, marker, key in named):
+        _revoked_host_key(alias)
+        return False
+    plain = [(number, key) for number, marker, key in named if not marker]
+    if any(key == target.host_key for _, key in plain):
+        return True
+    if plain:
+        _changed_host_key(known_hosts, plain[0][0], alias)
+        return False
     if strict == "yes" or _setting(options, resolved, "batchmode", "no") == "yes":
         print(
             f"No ED25519 host key is known for {alias} and you have requested strict checking.\n"
@@ -451,7 +491,8 @@ def _authenticate(
     preferred = _setting(options, config, "preferredauthentications", "publickey,password")
     password_allowed = _setting(options, config, "batchmode", "no") != "yes" and "password" in preferred
     if target.own_access == PASSWORD and password_allowed:
-        _log(world, f"password asked {host}")
+        user = _setting(options, config, "user", "builder")
+        _log(world, f"password asked {user}@{_setting(options, config, 'hostkeyalias', host).lower()}")
         _log(world, f"login {host} own")
         return "own"
     return None
