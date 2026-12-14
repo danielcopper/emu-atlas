@@ -1387,15 +1387,18 @@ scan and serves what it read on every ROM whose scan read an id: `title_id`, `sa
 `save_target_layout` (its `usage`) — a second way to the `save_id` without opening the ROM, though not to sigil's
 `raw_serial`, the one sigil field holding both words the Cemu hole takes (§5); a low word alone is matched against the
 title directories the Cemu answer lists instead (below). sigil also resolves which files under a save root belong to a
-game; atlas answers that question itself (§3 there says why), so a client takes only the id from sigil. The one place
-atlas states the rule rather than the files is Dolphin's GCI folder, where a file is a game's by bytes inside it: atlas
-reads no save file's content, so it names the folder, the bytes and the value to compare, and the caller reads the files
-(the Dolphin section below). atlas's answer is not a claim about every file a core writes past the frontend. Of the
-cores sigil's table covers, three are where the two part on this: for Handy, SAME CDi and Nestopia on FDS, sigil's rows
-name files they attribute to the core itself, while atlas names only what the frontend writes — nothing for Handy and
-SAME CDi, `<stem>.srm` for Nestopia — and whether the core writes more is open (§2 there). Where no supplier knows the
-id, an unfilled template still tells you the shape, the count and the directory — enough to recognize the files once
-they exist.
+game; atlas answers that question itself (§3 there says why), so a client takes only the id from sigil. That does not
+hold where atlas names a per-game tree without its entries. For PPSSPP's, RPCS3's and Vita3K's savedata (rows I9 and I10
+there) and for a PCSX2 folder card it states neither the names of the per-game directories nor a `save_id` hole to fill,
+so which directories there are one game's is sigil's answer as well; Azahar's extdata tree is stated the same way, keyed
+by an extdata id the title id does not fill. The one place atlas states the rule rather than the files is Dolphin's GCI
+folder, where a file is a game's by bytes inside it: atlas reads no save file's content, so it names the folder, the
+bytes and the value to compare, and the caller reads the files (the Dolphin section below). atlas's answer is not a
+claim about every file a core writes past the frontend. Of the cores sigil's table covers, three are where the two part
+on this: for Handy, SAME CDi and Nestopia on FDS, sigil's rows name files they attribute to the core itself, while atlas
+names only what the frontend writes — nothing for Handy and SAME CDi, `<stem>.srm` for Nestopia — and whether the core
+writes more is open (§2 there). Where no supplier knows the id, an unfilled template still tells you the shape, the
+count and the directory — enough to recognize the files once they exist.
 
 **When there is no id, the names change — and atlas says so.** The emulator uses the id only if the content carries one:
 Flycast reads it from a Dreamcast disc header, and arcade content (or a disc that states none) is named after the ROM
