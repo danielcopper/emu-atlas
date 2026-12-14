@@ -937,6 +937,32 @@ def check_arguments(name: str, destination: str) -> None:
         raise SetupError(f"{PREFIX}: {destination!r} is no destination ssh could reach.")
 
 
+def entry_names(config: str) -> list[str]:
+    """The target names this tool's SSH config *config* holds an entry for, as :func:`updated_config` writes them."""
+    names = []
+    for lines in config_blocks(config):
+        words = next((line.split() for line in lines if not line.startswith("#")), [])
+        if len(words) == 2 and words[0] == "Host":
+            names.append(words[1])
+    return names
+
+
+def check_name_unclaimed(name: str, config: str) -> None:
+    """Refuse *name* where *config* holds an entry whose name differs from it only in upper and lower case.
+
+    ``ssh`` tells the two entries apart, as it matches ``Host`` case-sensitively,
+    but files both targets' host keys under one alias (:func:`host_key_alias`).
+    """
+    for existing in entry_names(config):
+        if existing != name and existing.lower() == name.lower():
+            raise SetupError(
+                f"{PREFIX}: this machine already set up a target named {existing}, which differs from {name} only in"
+                f" upper and lower case: ssh would file the host keys of both under one record,"
+                f" {host_key_alias(name)}.\n"
+                f"  Run the setup with the name {existing}, or give the new target a name of its own."
+            )
+
+
 def run_print(name: str, destination_text: str) -> int:
     destination = resolve(destination_text)
     if destination.via:
@@ -1296,6 +1322,8 @@ def main(argv: list[str] | None = None) -> int:
     arguments = parser.parse_args(argv)
     try:
         check_arguments(arguments.name, arguments.destination)
+        ssh_config = config_dir() / SSH_CONFIG_NAME
+        check_name_unclaimed(arguments.name, read_text(ssh_config) if ssh_config.is_file() else "")
         if arguments.print_script:
             return run_print(arguments.name, arguments.destination)
         return run_setup(arguments.name, arguments.destination)

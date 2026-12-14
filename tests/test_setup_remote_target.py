@@ -2361,6 +2361,37 @@ class TestArguments:
         assert "a target's name is letters" in err
         assert log_lines(remote.world) == []
 
+    @pytest.mark.parametrize("flag", [[], ["--print"]], ids=["setup", "print"])
+    def test_a_name_differing_from_one_set_up_only_in_case_is_refused_before_anything(
+        self, remote: Remote, capsys: pytest.CaptureFixture[str], flag: list[str]
+    ) -> None:
+        """#821 D3: ssh would file the host keys of ``Deck`` and ``deck`` under one record."""
+        first, _, err = remote.setup(capsys, "Deck", f"player@{_ADDRESS}")
+        assert first == 0, err
+        calls, logged = len(ssh_calls(remote.world)), len(log_lines(remote.world))
+
+        err = fails(remote, capsys, "deck", f"player@{_ADDRESS}", *flag)
+
+        assert err == (
+            "emu-atlas-dev: this machine already set up a target named Deck, which differs from deck only in upper and"
+            " lower case: ssh would file the host keys of both under one record, emu-atlas-dev.deck.\n"
+            "  Run the setup with the name Deck, or give the new target a name of its own.\n"
+        )
+        assert len(ssh_calls(remote.world)) == calls
+        assert len(log_lines(remote.world)) == logged
+
+    @pytest.mark.parametrize("flag", [[], ["--print"]], ids=["setup", "print"])
+    def test_the_same_name_again_is_no_new_name(
+        self, remote: Remote, capsys: pytest.CaptureFixture[str], flag: list[str]
+    ) -> None:
+        first, _, err = remote.setup(capsys, "Deck", f"player@{_ADDRESS}")
+        assert first == 0, err
+
+        code, _, err = remote.setup(capsys, "Deck", f"player@{_ADDRESS}", *flag)
+
+        assert code == 0, err
+        assert remote.config().count("Host Deck\n") == 1
+
     def test_a_destination_that_reads_as_an_option_is_refused(
         self, remote: Remote, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -2688,6 +2719,10 @@ class TestTheTaskAndTheGuide:
         headings = {line.lstrip("#").strip() for line in guide.splitlines() if line.startswith("#")}
 
         assert "mise run setup:remote-target <name> <destination> --print" in guide
+        assert (
+            "A name that differs from one already set up only in upper and lower case is refused: `ssh` tells the two"
+            " apart, but files the host keys of both under one record." in " ".join(guide.split())
+        )
         for failure in ("cannot resolve", "no SSH server answering", "no login accepted", "not the recorded one"):
             assert failure in guide
         for script in ("setup_remote_target.py", "dev_dispatch.py", "dev_target_install.py"):

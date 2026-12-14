@@ -13,7 +13,9 @@ mise run probe --target <name> <script> [arguments]         # or run a probe scr
 ```
 
 `<destination>` is anything your own `ssh` reaches: `player@192.0.2.20`, or an alias from your `~/.ssh/config`, which
-the setup reads with `ssh -G` and never writes. `<name>` is yours to choose — letters, digits, `.`, `_` and `-`.
+the setup reads with `ssh -G` and never writes. `<name>` is yours to choose — letters, digits, `.`, `_` and `-`. A name
+that differs from one already set up only in upper and lower case is refused: `ssh` tells the two apart, but files the
+host keys of both under one record.
 
 ## What the setup does
 
